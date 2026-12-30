@@ -243,6 +243,23 @@ class TestLimits(ServerCase):
         resp = self.raw_request(req)
         self.assertIn(b"HTTP/1.1 400", resp)
 
+    def test_body_sent_after_100_continue_is_accepted(self):
+        # Like curl with a body: wait for the interim response before
+        # sending the body, and the request still completes normally.
+        body = b'{"title":"t","body":"b"}'
+        head = (
+            b"POST /api/notes HTTP/1.1\r\nHost: x\r\n"
+            b"Expect: 100-continue\r\n"
+            b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n"
+        )
+        with socket.create_connection(("127.0.0.1", self.port), timeout=2.0) as s:
+            s.sendall(head)
+            interim = s.recv(4096)
+            self.assertIn(b"HTTP/1.1 100 Continue", interim)
+            s.sendall(body)
+            resp = self._read_all(s)
+        self.assertIn(b"HTTP/1.1 201", resp)
+
 
 class TestShutdown(ServerCase):
     def test_sigint_stops_cleanly(self):
