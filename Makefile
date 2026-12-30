@@ -22,7 +22,7 @@ TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BUILD_DIR)/tests/%,$(TEST_SRCS))
 
 BIN = $(BUILD_DIR)/http-server
 
-.PHONY: all test unit-test sanitize tsan clean
+.PHONY: all test unit-test sanitize tsan valgrind clean
 
 all: $(BIN)
 
@@ -48,6 +48,14 @@ sanitize:
 
 tsan:
 	TSAN_OPTIONS=halt_on_error=1 $(MAKE) BUILD_DIR=build/tsan CFLAGS="$(TSAN_CFLAGS)" test
+
+valgrind: $(TEST_BINS)
+	@set -e; for t in $(TEST_BINS); do \
+		echo "== memcheck: $$t =="; \
+		valgrind --error-exitcode=1 --leak-check=full --quiet $$t; \
+	done
+	@echo "== helgrind: $(BUILD_DIR)/tests/test_pool =="
+	@valgrind --error-exitcode=1 --tool=helgrind --quiet $(BUILD_DIR)/tests/test_pool
 
 clean:
 	rm -rf $(BUILD_DIR)
