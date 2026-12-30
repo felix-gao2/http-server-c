@@ -1,6 +1,7 @@
 #include "pool.h"
 
 #include <pthread.h>
+#include <signal.h>
 #include <stddef.h>
 #include <time.h>
 
@@ -158,9 +159,40 @@ static void test_shutdown_of_idle_pool_is_prompt(void) {
     CHECK(elapsed < 1000);
 }
 
+struct sigmask_result {
+    int checked;
+    int sigint_blocked;
+    int sigterm_blocked;
+};
+
+static void sigmask_job(int fd, void *ctx_) {
+    (void)fd;
+    struct sigmask_result *r = ctx_;
+    sigset_t mask;
+    pthread_sigmask(SIG_BLOCK, NULL, &mask); /* reads the mask without changing it */
+    r->sigint_blocked = sigismember(&mask, SIGINT);
+    r->sigterm_blocked = sigismember(&mask, SIGTERM);
+    r->checked = 1;
+}
+
+static void test_workers_start_with_signals_blocked(void) {
+    struct sigmask_result r = {0, 0, 0};
+    void *ctxs[1] = {&r};
+    struct pool *p = pool_create(1, 1, sigmask_job, ctxs);
+    CHECK(p != NULL);
+
+    CHECK(pool_try_submit(p, 0) == 0);
+    pool_shutdown(p); /* joins the worker, so the job has already run */
+
+    CHECK(r.checked == 1);
+    CHECK(r.sigint_blocked != 0);
+    CHECK(r.sigterm_blocked != 0);
+}
+
 int main(void) {
     test_every_job_runs_once_and_ctx_stays_per_worker();
     test_queue_full_rejects_without_running();
     test_shutdown_of_idle_pool_is_prompt();
+    test_workers_start_with_signals_blocked();
     CHECK_EXIT();
 }
