@@ -238,6 +238,11 @@ class TestLimits(ServerCase):
         resp = self.raw_request(req)
         self.assertIn(b"HTTP/1.1 413", resp)
 
+    def test_bad_content_length_is_400(self):
+        req = b"POST /health HTTP/1.1\r\nHost: x\r\nContent-Length: 1a\r\n\r\n"
+        resp = self.raw_request(req)
+        self.assertIn(b"HTTP/1.1 400", resp)
+
 
 class TestShutdown(ServerCase):
     def test_sigint_stops_cleanly(self):
