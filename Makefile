@@ -5,6 +5,7 @@ LDFLAGS    = -lsqlite3 -pthread -lm
 
 ASAN_CFLAGS = $(STD_CFLAGS) -O1 -g -fno-omit-frame-pointer \
               -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all
+TSAN_CFLAGS = $(STD_CFLAGS) -O1 -g -fno-omit-frame-pointer -fsanitize=thread
 
 SRC_DIR   = src
 TEST_DIR  = tests
@@ -21,7 +22,7 @@ TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BUILD_DIR)/tests/%,$(TEST_SRCS))
 
 BIN = $(BUILD_DIR)/http-server
 
-.PHONY: all test unit-test sanitize clean
+.PHONY: all test unit-test sanitize tsan clean
 
 all: $(BIN)
 
@@ -44,6 +45,9 @@ test: all unit-test
 
 sanitize:
 	$(MAKE) BUILD_DIR=build/asan CFLAGS="$(ASAN_CFLAGS)" test
+
+tsan:
+	TSAN_OPTIONS=halt_on_error=1 $(MAKE) BUILD_DIR=build/tsan CFLAGS="$(TSAN_CFLAGS)" test
 
 clean:
 	rm -rf $(BUILD_DIR)
