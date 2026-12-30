@@ -13,6 +13,17 @@ static void respond_error(struct http_response *resp, int status, const char *ms
     buf_append_str(&resp->body, "\"}");
 }
 
+/* SQLITE_BUSY/SQLITE_LOCKED after our busy_timeout means another
+ * connection is still holding the write lock -- the client's problem to
+ * retry, not ours, so it gets 503 instead of 500. */
+static void respond_db_error(struct http_response *resp, int rc) {
+    if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) {
+        respond_error(resp, 503, "server busy");
+    } else {
+        respond_error(resp, 500, "internal error");
+    }
+}
+
 /* A positive int64 made entirely of digits, else the id can't exist and
  * the caller should answer 404. Capped at 18 digits so the multiply-add
  * below can never overflow a signed 64-bit int. */
@@ -179,7 +190,7 @@ void notes_list(const struct http_request *req, const struct slice *params, stru
     sqlite3_reset(store->select_all_stmt);
     if (rc != SQLITE_DONE) {
         json_free(arr);
-        respond_error(resp, 500, "internal error");
+        respond_db_error(resp, rc);
         return;
     }
 
@@ -222,7 +233,7 @@ void notes_create(const struct http_request *req, const struct slice *params,
     json_free(body);
 
     if (rc != SQLITE_DONE) {
-        respond_error(resp, 500, "internal error");
+        respond_db_error(resp, rc);
         return;
     }
 
@@ -236,7 +247,7 @@ void notes_create(const struct http_request *req, const struct slice *params,
 
     if (src_rc != SQLITE_ROW || !note) {
         json_free(note);
-        respond_error(resp, 500, "internal error"); /* the row we just inserted should be right there */
+        respond_db_error(resp, src_rc); /* the row we just inserted should be right there */
         return;
     }
 
@@ -310,7 +321,7 @@ void notes_update(const struct http_request *req, const struct slice *params,
     json_free(body);
 
     if (rc != SQLITE_DONE) {
-        respond_error(resp, 500, "internal error");
+        respond_db_error(resp, rc);
         return;
     }
     if (changed == 0) {
@@ -326,7 +337,7 @@ void notes_update(const struct http_request *req, const struct slice *params,
 
     if (src_rc != SQLITE_ROW || !note) {
         json_free(note);
-        respond_error(resp, 500, "internal error");
+        respond_db_error(resp, src_rc);
         return;
     }
 
@@ -353,7 +364,7 @@ void notes_delete(const struct http_request *req, const struct slice *params,
     sqlite3_clear_bindings(store->delete_stmt);
 
     if (rc != SQLITE_DONE) {
-        respond_error(resp, 500, "internal error");
+        respond_db_error(resp, rc);
         return;
     }
     if (changed == 0) {
