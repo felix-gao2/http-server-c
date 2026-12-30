@@ -351,6 +351,33 @@ class TestQueueFull(ServerCase):
             b.close()
 
 
+class TestShutdownDrains(ServerCase):
+    def test_finishes_in_flight_and_queued_requests(self):
+        self.start_server(extra_args=["-t", "1"])
+
+        a = socket.create_connection(("127.0.0.1", self.port), timeout=5.0)
+        a.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n")  # no blank line yet: stalls here
+        time.sleep(0.2)  # let the one worker pick A up and block reading
+
+        b = socket.create_connection(("127.0.0.1", self.port), timeout=5.0)
+        b.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")  # full request: gets queued
+        time.sleep(0.2)
+
+        self.proc.send_signal(signal.SIGINT)
+        time.sleep(0.2)  # shutdown is draining; A and B must still get served
+
+        a.sendall(b"\r\n")  # finish A's head now
+        resp_a = self._read_all(a)
+        resp_b = self._read_all(b)
+        a.close()
+        b.close()
+
+        rc = self.proc.wait(timeout=5)
+        self.assertEqual(rc, 0)
+        self.assertIn(b"HTTP/1.1 200", resp_a)
+        self.assertIn(b"HTTP/1.1 200", resp_b)
+
+
 class TestConcurrency(ServerCase):
     def setUp(self):
         self.start_server(extra_args=["-t", "4"])
