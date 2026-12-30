@@ -14,7 +14,9 @@ import threading
 import time
 import unittest
 
-BINARY = os.path.join(os.path.dirname(__file__), "..", "build", "http-server")
+BINARY = os.environ.get(
+    "HTTP_SERVER_BIN", os.path.join(os.path.dirname(__file__), "..", "build", "http-server")
+)
 
 
 def free_port():

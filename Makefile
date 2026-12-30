@@ -36,7 +36,7 @@ unit-test: $(TEST_BINS)
 	@set -e; for t in $(TEST_BINS); do echo "== $$t =="; $$t; done
 
 test: all unit-test
-	@if [ -f $(TEST_DIR)/integration.py ]; then python3 $(TEST_DIR)/integration.py; fi
+	@if [ -f $(TEST_DIR)/integration.py ]; then HTTP_SERVER_BIN=$(abspath $(BIN)) python3 $(TEST_DIR)/integration.py; fi
 
 clean:
 	rm -rf $(BUILD_DIR)
