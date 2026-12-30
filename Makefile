@@ -1,6 +1,10 @@
-CC      = gcc
-CFLAGS  = -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O2 -g -Isrc
-LDFLAGS = -lsqlite3 -pthread -lm
+CC         = gcc
+STD_CFLAGS = -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Isrc
+CFLAGS     = $(STD_CFLAGS) -O2 -g
+LDFLAGS    = -lsqlite3 -pthread -lm
+
+ASAN_CFLAGS = $(STD_CFLAGS) -O1 -g -fno-omit-frame-pointer \
+              -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all
 
 SRC_DIR   = src
 TEST_DIR  = tests
@@ -17,7 +21,7 @@ TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BUILD_DIR)/tests/%,$(TEST_SRCS))
 
 BIN = $(BUILD_DIR)/http-server
 
-.PHONY: all test unit-test clean
+.PHONY: all test unit-test sanitize clean
 
 all: $(BIN)
 
@@ -37,6 +41,9 @@ unit-test: $(TEST_BINS)
 
 test: all unit-test
 	@if [ -f $(TEST_DIR)/integration.py ]; then HTTP_SERVER_BIN=$(abspath $(BIN)) python3 $(TEST_DIR)/integration.py; fi
+
+sanitize:
+	$(MAKE) BUILD_DIR=build/asan CFLAGS="$(ASAN_CFLAGS)" test
 
 clean:
 	rm -rf $(BUILD_DIR)
