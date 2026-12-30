@@ -230,6 +230,14 @@ class TestLimits(ServerCase):
         resp = self.raw_request(req)
         self.assertIn(b"HTTP/1.1 431", resp)
 
+    def test_oversized_content_length_is_413(self):
+        # One byte over the 1 MiB body cap (src/http.c, HTTP_MAX_BODY_SIZE).
+        # The server must reject this from the headers alone, before
+        # waiting for a body that's never sent.
+        req = b"POST /health HTTP/1.1\r\nHost: x\r\nContent-Length: 1048577\r\n\r\n"
+        resp = self.raw_request(req)
+        self.assertIn(b"HTTP/1.1 413", resp)
+
 
 class TestShutdown(ServerCase):
     def test_sigint_stops_cleanly(self):
