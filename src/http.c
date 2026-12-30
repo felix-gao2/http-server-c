@@ -293,11 +293,11 @@ static int wait_readable(int fd, long long deadline_ms) {
     }
 }
 
-int http_read_request(int fd, struct http_request *req) {
+int http_read_request(int fd, int timeout_ms, struct http_request *req) {
     struct buf acc;
     buf_init(&acc);
 
-    long long deadline = now_ms() + HTTP_READ_TIMEOUT_MS;
+    long long deadline = now_ms() + timeout_ms;
     char chunk[RECV_CHUNK];
 
     /* Phase 1: read until the blank line ending the head. */

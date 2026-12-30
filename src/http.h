@@ -8,7 +8,7 @@
 #define HTTP_MAX_HEADERS 64
 #define HTTP_MAX_HEAD_SIZE 8192        /* request line + headers; over this is 431 */
 #define HTTP_MAX_BODY_SIZE (1u << 20)  /* 1 MiB; over this is 413 */
-#define HTTP_READ_TIMEOUT_MS 10000     /* overall deadline for one request; over this is 408 */
+#define HTTP_READ_TIMEOUT_MS 10000     /* default overall deadline for one request; over this is 408 */
 
 /* Points into someone else's bytes; never owns or copies them. */
 struct slice {
@@ -62,11 +62,13 @@ void http_response_free(struct http_response *resp);
 int http_write_response(const struct http_response *resp, int minor, struct buf *out);
 
 /* Reads one full request (head and body) from `fd` into `req`, which owns
- * the memory it allocates. On success returns 0. On a protocol problem,
- * returns the HTTP status to send back and close the connection (400, 408,
- * 413, 431 or 501) -- `req` is not populated and must not be freed. On a
- * hard I/O error (the peer is gone), returns -1 and sends nothing. */
-int http_read_request(int fd, struct http_request *req);
+ * the memory it allocates, within `timeout_ms` of the first byte not
+ * arriving (see HTTP_READ_TIMEOUT_MS for the usual default). On success
+ * returns 0. On a protocol problem, returns the HTTP status to send back
+ * and close the connection (400, 408, 413, 431 or 501) -- `req` is not
+ * populated and must not be freed. On a hard I/O error (the peer is
+ * gone), returns -1 and sends nothing. */
+int http_read_request(int fd, int timeout_ms, struct http_request *req);
 
 void http_request_free(struct http_request *req);
 

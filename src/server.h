@@ -6,8 +6,9 @@
 struct server_config {
     const char *bind_addr;
     int port;
-    int threads;    /* worker threads in the pool */
-    int queue_cap;  /* max accepted connections waiting for a worker */
+    int threads;         /* worker threads in the pool */
+    int queue_cap;       /* max accepted connections waiting for a worker */
+    int read_timeout_ms; /* overall deadline for reading one request */
 };
 
 /* Creates, binds and listens on a non-blocking TCP socket. Returns the

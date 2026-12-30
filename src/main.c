@@ -28,16 +28,18 @@ struct config {
     char db_path[256];
     int threads;
     int queue_cap;
+    int read_timeout_ms;
 };
 
 static void usage(const char *prog) {
     fprintf(stderr,
-            "usage: %s [-b addr] [-p port] [-d db_path] [-t threads] [-q queue_cap]\n"
+            "usage: %s [-b addr] [-p port] [-d db_path] [-t threads] [-q queue_cap] [-r read_timeout_ms]\n"
             "  -b  bind address (default 127.0.0.1)\n"
             "  -p  port, 1-65535 (default 8080)\n"
             "  -d  sqlite database path (default notes.db)\n"
             "  -t  worker threads, 1-128 (default 4)\n"
-            "  -q  max queued connections, 1-4096 (default 64)\n",
+            "  -q  max queued connections, 1-4096 (default 64)\n"
+            "  -r  request read timeout in ms, 100-600000 (default 10000)\n",
             prog);
 }
 
@@ -67,10 +69,11 @@ int main(int argc, char **argv) {
     snprintf(cfg.db_path, sizeof(cfg.db_path), "%s", "notes.db");
     cfg.threads = 4;
     cfg.queue_cap = 64;
+    cfg.read_timeout_ms = HTTP_READ_TIMEOUT_MS;
 
     int opt;
     long v;
-    while ((opt = getopt(argc, argv, "b:p:d:t:q:h")) != -1) {
+    while ((opt = getopt(argc, argv, "b:p:d:t:q:r:h")) != -1) {
         switch (opt) {
         case 'b':
             snprintf(cfg.bind_addr, sizeof(cfg.bind_addr), "%s", optarg);
@@ -101,6 +104,14 @@ int main(int argc, char **argv) {
                 return 1;
             }
             cfg.queue_cap = (int)v;
+            break;
+        case 'r':
+            if (parse_int(optarg, 100, 600000, &v) != 0) {
+                fprintf(stderr, "%s: bad read timeout '%s'\n", argv[0], optarg);
+                usage(argv[0]);
+                return 1;
+            }
+            cfg.read_timeout_ms = (int)v;
             break;
         case 'h':
             usage(argv[0]);
@@ -144,6 +155,7 @@ int main(int argc, char **argv) {
         .port = cfg.port,
         .threads = cfg.threads,
         .queue_cap = cfg.queue_cap,
+        .read_timeout_ms = cfg.read_timeout_ms,
     };
     int listen_fd = server_listen(&scfg);
     if (listen_fd < 0) {

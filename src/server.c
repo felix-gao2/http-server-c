@@ -94,9 +94,9 @@ static void lingering_close(int fd) {
     close(fd);
 }
 
-static void handle_connection(int fd, const struct router *r, void *ctx) {
+static void handle_connection(int fd, const struct router *r, void *ctx, int read_timeout_ms) {
     struct http_request req;
-    int status = http_read_request(fd, &req);
+    int status = http_read_request(fd, read_timeout_ms, &req);
 
     if (status == -1) {
         close(fd); /* the client is gone; there's no one to send to */
@@ -132,11 +132,12 @@ static void handle_connection(int fd, const struct router *r, void *ctx) {
 struct worker_ctx {
     const struct router *router;
     struct notes_store *store;
+    int read_timeout_ms;
 };
 
 static void run_job(int fd, void *ctx_) {
     struct worker_ctx *ctx = ctx_;
-    handle_connection(fd, ctx->router, ctx->store);
+    handle_connection(fd, ctx->router, ctx->store, ctx->read_timeout_ms);
 }
 
 /* Sent from the main thread itself, never a worker -- the queue being
@@ -175,6 +176,7 @@ void server_run(int listen_fd, int stop_fd, const struct server_config *cfg,
     for (int i = 0; i < cfg->threads; i++) {
         wctxs[i].router = &r;
         wctxs[i].store = &stores[i];
+        wctxs[i].read_timeout_ms = cfg->read_timeout_ms;
         ctx_ptrs[i] = &wctxs[i];
     }
 
