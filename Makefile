@@ -35,7 +35,7 @@ $(BUILD_DIR)/tests/%: $(TEST_DIR)/%.c $(LIB_OBJS)
 unit-test: $(TEST_BINS)
 	@set -e; for t in $(TEST_BINS); do echo "== $$t =="; $$t; done
 
-test: unit-test
+test: all unit-test
 	@if [ -f $(TEST_DIR)/integration.py ]; then python3 $(TEST_DIR)/integration.py; fi
 
 clean:
