@@ -700,7 +700,7 @@ static int write_string_escaped(const char *s, size_t len, struct buf *out) {
  * nothing shorter does. Integral values print without a trailing ".0". */
 static int write_number(double v, struct buf *out) {
     char tmp[64];
-    if (v == (double)(long long)v && fabs(v) < 1e15) {
+    if (fabs(v) < 1e15 && v == (double)(long long)v) {
         snprintf(tmp, sizeof(tmp), "%lld", (long long)v);
     } else {
         for (int prec = 1; prec <= 17; prec++) {
