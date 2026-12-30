@@ -139,7 +139,12 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     signal(SIGPIPE, SIG_IGN); /* a client that resets the connection must not kill us */
 
-    struct server_config scfg = {.bind_addr = cfg.bind_addr, .port = cfg.port};
+    struct server_config scfg = {
+        .bind_addr = cfg.bind_addr,
+        .port = cfg.port,
+        .threads = cfg.threads,
+        .queue_cap = cfg.queue_cap,
+    };
     int listen_fd = server_listen(&scfg);
     if (listen_fd < 0) {
         close(stop_pipe[0]);
@@ -148,7 +153,7 @@ int main(int argc, char **argv) {
     }
 
     /* Creates the schema (idempotent) on its own short-lived connection,
-     * so the long-lived one below never races it. */
+     * so the long-lived ones below never race it. */
     sqlite3 *schema_db;
     if (db_open(cfg.db_path, &schema_db) != 0 || db_init_schema(schema_db) != 0) {
         close(listen_fd);
@@ -156,18 +161,50 @@ int main(int argc, char **argv) {
     }
     sqlite3_close(schema_db);
 
-    struct notes_store store;
-    if (notes_store_open(cfg.db_path, &store) != 0) {
+    if (!sqlite3_threadsafe()) {
+        fprintf(stderr, "%s: sqlite3 was built without thread support\n", argv[0]);
         close(listen_fd);
+        close(stop_pipe[0]);
+        close(stop_pipe[1]);
         return 1;
     }
 
-    printf("http-server-c: listening on %s:%d (db=%s; threads=%d, queue=%d arrive in milestone 6)\n",
+    /* One connection per worker thread: no lock around SQLite, no two
+     * threads ever stepping the same prepared statement. */
+    struct notes_store *stores = calloc((size_t)cfg.threads, sizeof(*stores));
+    if (!stores) {
+        perror("calloc");
+        close(listen_fd);
+        close(stop_pipe[0]);
+        close(stop_pipe[1]);
+        return 1;
+    }
+    int opened = 0;
+    for (; opened < cfg.threads; opened++) {
+        if (notes_store_open(cfg.db_path, &stores[opened]) != 0) {
+            break;
+        }
+    }
+    if (opened < cfg.threads) {
+        for (int i = 0; i < opened; i++) {
+            notes_store_close(&stores[i]);
+        }
+        free(stores);
+        close(listen_fd);
+        close(stop_pipe[0]);
+        close(stop_pipe[1]);
+        return 1;
+    }
+
+    printf("http-server-c: listening on %s:%d (db=%s; threads=%d, queue=%d)\n",
            cfg.bind_addr, cfg.port, cfg.db_path, cfg.threads, cfg.queue_cap);
 
-    server_run(listen_fd, stop_pipe[0], &store);
+    server_run(listen_fd, stop_pipe[0], &scfg, stores);
 
-    notes_store_close(&store);
+    for (int i = 0; i < cfg.threads; i++) {
+        notes_store_close(&stores[i]);
+    }
+    free(stores);
     close(stop_pipe[0]);
     close(stop_pipe[1]);
     close(listen_fd);

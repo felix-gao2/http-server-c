@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -13,6 +14,7 @@
 #include "buf.h"
 #include "http.h"
 #include "notes.h"
+#include "pool.h"
 #include "router.h"
 
 #define LISTEN_BACKLOG 128
@@ -125,9 +127,43 @@ static void handle_connection(int fd, const struct router *r, void *ctx) {
     lingering_close(fd);
 }
 
-void server_run(int listen_fd, int stop_fd, void *ctx) {
+/* What each worker thread gets handed for its whole lifetime: the
+ * (shared, read-only after startup) router and that worker's own store. */
+struct worker_ctx {
+    const struct router *router;
+    struct notes_store *store;
+};
+
+static void run_job(int fd, void *ctx_) {
+    struct worker_ctx *ctx = ctx_;
+    handle_connection(fd, ctx->router, ctx->store);
+}
+
+void server_run(int listen_fd, int stop_fd, const struct server_config *cfg,
+                 struct notes_store *stores) {
     struct router r;
     build_router(&r);
+
+    struct worker_ctx *wctxs = calloc((size_t)cfg->threads, sizeof(*wctxs));
+    void **ctx_ptrs = calloc((size_t)cfg->threads, sizeof(*ctx_ptrs));
+    if (!wctxs || !ctx_ptrs) {
+        perror("calloc");
+        free(wctxs);
+        free(ctx_ptrs);
+        return;
+    }
+    for (int i = 0; i < cfg->threads; i++) {
+        wctxs[i].router = &r;
+        wctxs[i].store = &stores[i];
+        ctx_ptrs[i] = &wctxs[i];
+    }
+
+    struct pool *p = pool_create((size_t)cfg->threads, (size_t)cfg->queue_cap, run_job, ctx_ptrs);
+    if (!p) {
+        free(wctxs);
+        free(ctx_ptrs);
+        return;
+    }
 
     struct pollfd pfds[2] = {
         {.fd = listen_fd, .events = POLLIN, .revents = 0},
@@ -144,7 +180,7 @@ void server_run(int listen_fd, int stop_fd, void *ctx) {
             continue;
         }
         if (pfds[1].revents & POLLIN) {
-            return; /* the stop pipe has a byte: shutting down */
+            break; /* the stop pipe has a byte: shutting down */
         }
         if (!(pfds[0].revents & POLLIN)) {
             continue;
@@ -167,7 +203,13 @@ void server_run(int listen_fd, int stop_fd, void *ctx) {
                 perror("accept");
                 break;
             }
-            handle_connection(fd, &r, ctx);
+            if (pool_try_submit(p, fd) != 0) {
+                close(fd); /* queue full; the 503 wiring lands in a later commit */
+            }
         }
     }
+
+    pool_shutdown(p); /* drains queued work, joins every worker */
+    free(wctxs);
+    free(ctx_ptrs);
 }
