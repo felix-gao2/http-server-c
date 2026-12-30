@@ -331,6 +331,26 @@ class TestIdleConnection(ServerCase):
             idle.close()
 
 
+class TestQueueFull(ServerCase):
+    def setUp(self):
+        self.start_server(extra_args=["-t", "1", "-q", "1", "-r", "3000"])
+
+    def test_third_idle_client_gets_503(self):
+        a = socket.create_connection(("127.0.0.1", self.port), timeout=5.0)
+        time.sleep(0.2)  # let the one worker pick A up and block reading
+        b = socket.create_connection(("127.0.0.1", self.port), timeout=5.0)
+        time.sleep(0.2)  # B now fills the one-slot queue
+        try:
+            resp = self.raw_request(
+                b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n", read_timeout=1.0
+            )
+            self.assertIn(b"HTTP/1.1 503", resp)
+            self.assertIn(b'"error":"server busy"', resp)
+        finally:
+            a.close()
+            b.close()
+
+
 class TestConcurrency(ServerCase):
     def setUp(self):
         self.start_server(extra_args=["-t", "4"])
