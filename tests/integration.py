@@ -5,6 +5,7 @@ Stdlib only (socket, subprocess, unittest), per the project rules. Each
 test case starts its own server on an ephemeral port so tests never
 interfere with each other.
 """
+import json
 import os
 import signal
 import socket
@@ -24,9 +25,12 @@ def free_port():
 
 
 class ServerCase(unittest.TestCase):
-    def start_server(self, extra_args=None):
+    def start_server(self, extra_args=None, db_path=None):
         self.port = free_port()
-        args = [BINARY, "-b", "127.0.0.1", "-p", str(self.port)]
+        # SQLite locking misbehaves over the WSL/Windows filesystem
+        # boundary, so the test database lives under /tmp, never the repo.
+        self.db_path = db_path or f"/tmp/http-server-c-test-{self.port}.sqlite3"
+        args = [BINARY, "-b", "127.0.0.1", "-p", str(self.port), "-d", self.db_path]
         if extra_args:
             args += extra_args
         self.proc = subprocess.Popen(
@@ -45,6 +49,11 @@ class ServerCase(unittest.TestCase):
                 self.proc.wait()
         self.proc.stdout.close()
         self.proc.stderr.close()
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                os.remove(self.db_path + suffix)
+            except FileNotFoundError:
+                pass
 
     def _wait_until_listening(self, timeout=2.0):
         deadline = time.monotonic() + timeout
@@ -80,6 +89,29 @@ class ServerCase(unittest.TestCase):
         except socket.timeout:
             pass
         return b"".join(chunks)
+
+    def request(self, method, path, body=None):
+        body_bytes = body.encode() if isinstance(body, str) else (body or b"")
+        head = f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body_bytes)}\r\n\r\n"
+        return self.raw_request(head.encode() + body_bytes)
+
+    @staticmethod
+    def status_of(resp):
+        return int(resp.split(b"\r\n", 1)[0].split(b" ")[1])
+
+    @staticmethod
+    def body_of(resp):
+        return resp.split(b"\r\n\r\n", 1)[1]
+
+    @staticmethod
+    def header_of(resp, name):
+        head = resp.split(b"\r\n\r\n", 1)[0]
+        needle = name.lower().encode()
+        for line in head.split(b"\r\n")[1:]:
+            k, _, v = line.partition(b":")
+            if k.strip().lower() == needle:
+                return v.strip().decode()
+        return None
 
 
 class TestHealth(ServerCase):
@@ -179,6 +211,92 @@ class TestShutdown(ServerCase):
         self.proc.send_signal(signal.SIGINT)
         rc = self.proc.wait(timeout=5)
         self.assertEqual(rc, 0)
+
+
+class TestNotes(ServerCase):
+    def setUp(self):
+        self.start_server()
+
+    def test_list_empty(self):
+        resp = self.request("GET", "/api/notes")
+        self.assertEqual(self.status_of(resp), 200)
+        self.assertEqual(json.loads(self.body_of(resp)), {"notes": []})
+
+    def test_create_then_get(self):
+        resp = self.request("POST", "/api/notes", json.dumps({"title": "buy milk", "body": "2%"}))
+        self.assertEqual(self.status_of(resp), 201)
+        self.assertEqual(self.header_of(resp, "Location"), "/api/notes/1")
+        created = json.loads(self.body_of(resp))
+        self.assertEqual(created["title"], "buy milk")
+        self.assertEqual(created["body"], "2%")
+        self.assertIn("created_at", created)
+
+        resp2 = self.request("GET", "/api/notes/1")
+        self.assertEqual(self.status_of(resp2), 200)
+        self.assertEqual(json.loads(self.body_of(resp2))["title"], "buy milk")
+
+    def test_create_invalid_json_is_400(self):
+        resp = self.request("POST", "/api/notes", "not json")
+        self.assertEqual(self.status_of(resp), 400)
+
+    def test_create_missing_field_is_400(self):
+        resp = self.request("POST", "/api/notes", json.dumps({"title": "x"}))
+        self.assertEqual(self.status_of(resp), 400)
+
+    def test_get_missing_is_404(self):
+        resp = self.request("GET", "/api/notes/999")
+        self.assertEqual(self.status_of(resp), 404)
+
+    def test_update_then_delete(self):
+        self.request("POST", "/api/notes", json.dumps({"title": "a", "body": "b"}))
+
+        resp = self.request("PUT", "/api/notes/1", json.dumps({"title": "a2", "body": "b2"}))
+        self.assertEqual(self.status_of(resp), 200)
+        self.assertEqual(json.loads(self.body_of(resp))["title"], "a2")
+
+        resp2 = self.request("DELETE", "/api/notes/1")
+        self.assertEqual(self.status_of(resp2), 204)
+
+        resp3 = self.request("GET", "/api/notes/1")
+        self.assertEqual(self.status_of(resp3), 404)
+
+    def test_wrong_method_is_405(self):
+        resp = self.request("DELETE", "/api/notes")
+        self.assertEqual(self.status_of(resp), 405)
+
+    def test_large_body_round_trips(self):
+        big = "x" * 100_000
+        resp = self.request("POST", "/api/notes", json.dumps({"title": "big", "body": big}))
+        self.assertEqual(self.status_of(resp), 201)
+        note_id = json.loads(self.body_of(resp))["id"]
+
+        resp2 = self.request("GET", f"/api/notes/{note_id}")
+        self.assertEqual(json.loads(self.body_of(resp2))["body"], big)
+
+
+class TestNotesRestartPersistence(ServerCase):
+    def test_note_survives_restart(self):
+        self.start_server()
+        resp = self.request("POST", "/api/notes", json.dumps({"title": "durable", "body": "x"}))
+        self.assertEqual(self.status_of(resp), 201)
+
+        self.proc.send_signal(signal.SIGINT)
+        rc = self.proc.wait(timeout=5)
+        self.assertEqual(rc, 0)
+
+        self.proc.stdout.close()
+        self.proc.stderr.close()
+
+        # Restart on the same db file and port. Replacing self.proc means
+        # the stop_server() already queued by start_server() tears down
+        # this second process (and the shared db_path) at tearDown.
+        args = [BINARY, "-b", "127.0.0.1", "-p", str(self.port), "-d", self.db_path]
+        self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self._wait_until_listening()
+
+        resp2 = self.request("GET", "/api/notes/1")
+        self.assertEqual(self.status_of(resp2), 200)
+        self.assertEqual(json.loads(self.body_of(resp2))["title"], "durable")
 
 
 if __name__ == "__main__":

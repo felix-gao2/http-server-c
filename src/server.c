@@ -11,6 +11,7 @@
 
 #include "buf.h"
 #include "http.h"
+#include "notes.h"
 #include "router.h"
 
 #define LISTEN_BACKLOG 128
@@ -66,6 +67,11 @@ static void health_handler(const struct http_request *req, const struct slice *p
 static void build_router(struct router *r) {
     router_init(r);
     router_add(r, "GET", "/health", health_handler);
+    router_add(r, "GET", "/api/notes", notes_list);
+    router_add(r, "POST", "/api/notes", notes_create);
+    router_add(r, "GET", "/api/notes/{id}", notes_get);
+    router_add(r, "PUT", "/api/notes/{id}", notes_update);
+    router_add(r, "DELETE", "/api/notes/{id}", notes_delete);
 }
 
 /* Closes without letting an early response (e.g. a 413 sent before the
@@ -85,7 +91,7 @@ static void lingering_close(int fd) {
     close(fd);
 }
 
-static void handle_connection(int fd, const struct router *r) {
+static void handle_connection(int fd, const struct router *r, void *ctx) {
     struct http_request req;
     int status = http_read_request(fd, &req);
 
@@ -103,7 +109,7 @@ static void handle_connection(int fd, const struct router *r) {
         buf_append_str(&resp.body, "{\"error\":\"bad request\"}");
     } else {
         minor = req.minor;
-        router_dispatch(r, &req, &resp, NULL);
+        router_dispatch(r, &req, &resp, ctx);
         http_request_free(&req);
     }
 
@@ -118,7 +124,7 @@ static void handle_connection(int fd, const struct router *r) {
     lingering_close(fd);
 }
 
-void server_run(int listen_fd, volatile sig_atomic_t *stop) {
+void server_run(int listen_fd, volatile sig_atomic_t *stop, void *ctx) {
     struct router r;
     build_router(&r);
 
@@ -133,6 +139,6 @@ void server_run(int listen_fd, volatile sig_atomic_t *stop) {
             perror("accept");
             continue;
         }
-        handle_connection(fd, &r);
+        handle_connection(fd, &r, ctx);
     }
 }

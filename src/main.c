@@ -5,6 +5,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "db.h"
+#include "notes.h"
 #include "server.h"
 
 static volatile sig_atomic_t g_stop = 0;
@@ -125,11 +127,27 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    /* Creates the schema (idempotent) on its own short-lived connection,
+     * so the long-lived one below never races it. */
+    sqlite3 *schema_db;
+    if (db_open(cfg.db_path, &schema_db) != 0 || db_init_schema(schema_db) != 0) {
+        close(listen_fd);
+        return 1;
+    }
+    sqlite3_close(schema_db);
+
+    struct notes_store store;
+    if (notes_store_open(cfg.db_path, &store) != 0) {
+        close(listen_fd);
+        return 1;
+    }
+
     printf("http-server-c: listening on %s:%d (db=%s; threads=%d, queue=%d arrive in milestone 6)\n",
            cfg.bind_addr, cfg.port, cfg.db_path, cfg.threads, cfg.queue_cap);
 
-    server_run(listen_fd, &g_stop);
+    server_run(listen_fd, &g_stop, &store);
 
+    notes_store_close(&store);
     close(listen_fd);
     printf("http-server-c: stopped\n");
     return 0;
