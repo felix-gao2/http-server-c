@@ -38,7 +38,7 @@ class ServerCase(unittest.TestCase):
             args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         )
         self.addCleanup(self.stop_server)
-        self._wait_until_listening()
+        self._wait_until_ready()
 
     def stop_server(self):
         if self.proc.poll() is None:
@@ -56,7 +56,12 @@ class ServerCase(unittest.TestCase):
             except FileNotFoundError:
                 pass
 
-    def _wait_until_listening(self, timeout=2.0):
+    def _wait_until_ready(self, timeout=5.0):
+        # A bare connect can succeed from the kernel's listen backlog before
+        # server_run's accept loop (and the pool behind it) is actually up,
+        # which left a stray connection sitting unconsumed -- exactly the
+        # kind of connection TestQueueFull's queue-depth math can't afford.
+        # Waiting for a real /health response proves a worker is live.
         deadline = time.monotonic() + timeout
         last_err = None
         while time.monotonic() < deadline:
@@ -66,12 +71,16 @@ class ServerCase(unittest.TestCase):
                     f"{self.proc.stderr.read()}"
                 )
             try:
-                with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
+                with socket.create_connection(("127.0.0.1", self.port), timeout=0.2) as s:
+                    s.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+                    resp = self._read_all(s)
+                if resp.startswith(b"HTTP/1.1 200"):
                     return
+                last_err = f"unexpected response: {resp!r}"
             except OSError as e:
                 last_err = e
-                time.sleep(0.02)
-        self.fail(f"server never started listening on port {self.port}: {last_err}")
+            time.sleep(0.02)
+        self.fail(f"server never answered /health on port {self.port}: {last_err}")
 
     def raw_request(self, data, read_timeout=2.0):
         with socket.create_connection(("127.0.0.1", self.port), timeout=read_timeout) as s:
@@ -293,7 +302,7 @@ class TestNotesRestartPersistence(ServerCase):
         # this second process (and the shared db_path) at tearDown.
         args = [BINARY, "-b", "127.0.0.1", "-p", str(self.port), "-d", self.db_path]
         self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self._wait_until_listening()
+        self._wait_until_ready()
 
         resp2 = self.request("GET", "/api/notes/1")
         self.assertEqual(self.status_of(resp2), 200)
