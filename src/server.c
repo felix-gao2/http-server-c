@@ -11,6 +11,7 @@
 
 #include "buf.h"
 #include "http.h"
+#include "router.h"
 
 #define LISTEN_BACKLOG 128
 
@@ -53,24 +54,18 @@ int server_listen(const struct server_config *cfg) {
     return fd;
 }
 
-/* Handles /health directly. The router, with real pattern matching and
- * 404/405 for arbitrary routes, arrives in milestone 3; for now this is
- * the server's only endpoint. */
-static void dispatch(const struct http_request *req, struct http_response *resp) {
-    if (req->path.len == 7 && memcmp(req->path.p, "/health", 7) == 0) {
-        if (req->method.len != 3 || memcmp(req->method.p, "GET", 3) != 0) {
-            resp->status = 405;
-            snprintf(resp->allow, sizeof(resp->allow), "GET");
-            buf_append_str(&resp->body, "{\"error\":\"method not allowed\"}");
-            return;
-        }
-        resp->status = 200;
-        buf_append_str(&resp->body, "{\"status\":\"ok\"}");
-        return;
-    }
+static void health_handler(const struct http_request *req, const struct slice *params,
+                            struct http_response *resp, void *ctx) {
+    (void)req;
+    (void)params;
+    (void)ctx;
+    resp->status = 200;
+    buf_append_str(&resp->body, "{\"status\":\"ok\"}");
+}
 
-    resp->status = 404;
-    buf_append_str(&resp->body, "{\"error\":\"not found\"}");
+static void build_router(struct router *r) {
+    router_init(r);
+    router_add(r, "GET", "/health", health_handler);
 }
 
 /* Closes without letting an early response (e.g. a 413 sent before the
@@ -90,7 +85,7 @@ static void lingering_close(int fd) {
     close(fd);
 }
 
-static void handle_connection(int fd) {
+static void handle_connection(int fd, const struct router *r) {
     struct http_request req;
     int status = http_read_request(fd, &req);
 
@@ -108,7 +103,7 @@ static void handle_connection(int fd) {
         buf_append_str(&resp.body, "{\"error\":\"bad request\"}");
     } else {
         minor = req.minor;
-        dispatch(&req, &resp);
+        router_dispatch(r, &req, &resp, NULL);
         http_request_free(&req);
     }
 
@@ -124,6 +119,9 @@ static void handle_connection(int fd) {
 }
 
 void server_run(int listen_fd, volatile sig_atomic_t *stop) {
+    struct router r;
+    build_router(&r);
+
     while (!*stop) {
         struct sockaddr_in peer;
         socklen_t peer_len = sizeof(peer);
@@ -135,6 +133,6 @@ void server_run(int listen_fd, volatile sig_atomic_t *stop) {
             perror("accept");
             continue;
         }
-        handle_connection(fd);
+        handle_connection(fd, &r);
     }
 }
