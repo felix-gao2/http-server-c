@@ -1,7 +1,11 @@
 #include "http.h"
 #include "check.h"
 
+#include <pthread.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
 
 /* Splits `raw` at its "\r\n\r\n" (or takes the whole string if there isn't
  * one) and parses the head, the way http_read_request would after finding
@@ -10,6 +14,101 @@ static int parse(const char *raw, struct http_request *req) {
     const char *marker = strstr(raw, "\r\n\r\n");
     size_t head_len = marker ? (size_t)(marker - raw) : strlen(raw);
     return http_parse_head(raw, head_len, req);
+}
+
+static void send_all_blocking(int fd, const char *p, size_t len) {
+    while (len > 0) {
+        ssize_t n = send(fd, p, len, 0);
+        if (n <= 0) {
+            return;
+        }
+        p += n;
+        len -= (size_t)n;
+    }
+}
+
+/* Fills `buf` with a head of exactly `head_len` bytes (not counting the
+ * terminator) followed by "\r\n\r\n", so `buf` must be at least
+ * head_len + 4 bytes. */
+static void build_head(char *buf, size_t head_len) {
+    const char *prefix = "GET / HTTP/1.1\r\nHost: x\r\nX-Pad: ";
+    size_t prefix_len = strlen(prefix);
+    memcpy(buf, prefix, prefix_len);
+    memset(buf + prefix_len, 'a', head_len - prefix_len);
+    memcpy(buf + head_len, "\r\n\r\n", 4);
+}
+
+struct delayed_write {
+    int fd;
+    const char *data;
+    size_t first_len;
+    size_t total_len;
+};
+
+/* Sends `first_len` bytes, pauses so a reader's first recv() can't possibly
+ * have picked up more, then sends the rest. Without the real pause, a fast
+ * machine can let both writes land in the socket buffer before the reader's
+ * first recv(), coalescing them and testing nothing. */
+static void *delayed_writer(void *arg) {
+    struct delayed_write *dw = arg;
+    send_all_blocking(dw->fd, dw->data, dw->first_len);
+    struct timespec ts = {0, 100000000};
+    nanosleep(&ts, NULL);
+    send_all_blocking(dw->fd, dw->data + dw->first_len, dw->total_len - dw->first_len);
+    close(dw->fd);
+    return NULL;
+}
+
+/* A legal 8192-byte head, delivered in one burst, is accepted. */
+static void test_head_at_limit_one_burst(void) {
+    int fds[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+
+    char head[HTTP_MAX_HEAD_SIZE + 4];
+    build_head(head, HTTP_MAX_HEAD_SIZE);
+    send_all_blocking(fds[1], head, sizeof(head));
+    close(fds[1]);
+
+    struct http_request req;
+    CHECK(http_read_request(fds[0], 2000, &req) == 0);
+    http_request_free(&req);
+    close(fds[0]);
+}
+
+/* A head one byte over 8192, delivered in one burst, gets 431. */
+static void test_head_over_limit_one_burst(void) {
+    int fds[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+
+    char head[HTTP_MAX_HEAD_SIZE + 1 + 4];
+    build_head(head, HTTP_MAX_HEAD_SIZE + 1);
+    send_all_blocking(fds[1], head, sizeof(head));
+    close(fds[1]);
+
+    struct http_request req;
+    CHECK(http_read_request(fds[0], 2000, &req) == 431);
+    close(fds[0]);
+}
+
+/* A legal 8192-byte head, split so the first recv() alone already carries
+ * one byte past HTTP_MAX_HEAD_SIZE and the terminator finishes 100ms later,
+ * is still accepted. */
+static void test_head_at_limit_split_delivery(void) {
+    int fds[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+
+    char head[HTTP_MAX_HEAD_SIZE + 4];
+    build_head(head, HTTP_MAX_HEAD_SIZE);
+
+    struct delayed_write dw = {fds[1], head, HTTP_MAX_HEAD_SIZE + 1, sizeof(head)};
+    pthread_t writer;
+    CHECK(pthread_create(&writer, NULL, delayed_writer, &dw) == 0);
+
+    struct http_request req;
+    CHECK(http_read_request(fds[0], 2000, &req) == 0);
+    http_request_free(&req);
+    close(fds[0]);
+    pthread_join(writer, NULL);
 }
 
 int main(void) {
@@ -106,6 +205,10 @@ int main(void) {
     CHECK(strstr(out3.data, "Allow:") == NULL);
     buf_free(&out3);
     http_response_free(&r404);
+
+    test_head_at_limit_one_burst();
+    test_head_over_limit_one_burst();
+    test_head_at_limit_split_delivery();
 
     CHECK_EXIT();
 }
