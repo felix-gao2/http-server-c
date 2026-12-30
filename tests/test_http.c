@@ -111,6 +111,115 @@ static void test_head_at_limit_split_delivery(void) {
     pthread_join(writer, NULL);
 }
 
+/* A duplicate Content-Length header is a 400. */
+static void test_duplicate_content_length(void) {
+    int fds[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    static const char *text =
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nX";
+    send_all_blocking(fds[1], text, strlen(text));
+    close(fds[1]);
+
+    struct http_request req;
+    CHECK(http_read_request(fds[0], 2000, &req) == 400);
+    close(fds[0]);
+}
+
+/* An empty Content-Length value is a 400. */
+static void test_empty_content_length(void) {
+    int fds[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    static const char *text = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: \r\n\r\n";
+    send_all_blocking(fds[1], text, strlen(text));
+    close(fds[1]);
+
+    struct http_request req;
+    CHECK(http_read_request(fds[0], 2000, &req) == 400);
+    close(fds[0]);
+}
+
+/* A non-digit Content-Length value is a 400. */
+static void test_non_digit_content_length(void) {
+    int fds[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    static const char *text = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1a\r\n\r\n";
+    send_all_blocking(fds[1], text, strlen(text));
+    close(fds[1]);
+
+    struct http_request req;
+    CHECK(http_read_request(fds[0], 2000, &req) == 400);
+    close(fds[0]);
+}
+
+/* A Content-Length over the 1 MiB body cap is a 413. */
+static void test_content_length_too_large(void) {
+    int fds[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    static const char *text = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1048577\r\n\r\n";
+    send_all_blocking(fds[1], text, strlen(text));
+    close(fds[1]);
+
+    struct http_request req;
+    CHECK(http_read_request(fds[0], 2000, &req) == 413);
+    close(fds[0]);
+}
+
+/* A Transfer-Encoding header is a 501, whatever it says. */
+static void test_transfer_encoding_rejected(void) {
+    int fds[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    static const char *text = "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n";
+    send_all_blocking(fds[1], text, strlen(text));
+    close(fds[1]);
+
+    struct http_request req;
+    CHECK(http_read_request(fds[0], 2000, &req) == 501);
+    close(fds[0]);
+}
+
+struct continue_ctx {
+    int fd;
+    ssize_t continue_len;
+    char continue_buf[64];
+};
+
+/* Plays the client side of Expect: 100-continue: sends the head, records
+ * whatever comes back before the server has the body, then sends the body.
+ * No CHECK() runs on this thread -- everything it observes is read back on
+ * the main thread after pthread_join, which is the only ordering a sanitizer
+ * can see between the two threads. */
+static void *continue_client(void *arg) {
+    struct continue_ctx *cc = arg;
+    static const char *head =
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n";
+    send_all_blocking(cc->fd, head, strlen(head));
+    cc->continue_len = recv(cc->fd, cc->continue_buf, sizeof(cc->continue_buf), 0);
+    send_all_blocking(cc->fd, "hello", 5);
+    close(cc->fd);
+    return NULL;
+}
+
+/* Expect: 100-continue with a body: the interim response arrives before the
+ * body is sent, and the body still comes through afterward, the way curl
+ * expects it to. */
+static void test_expect_continue_then_body(void) {
+    int fds[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+
+    struct continue_ctx cc = {fds[1], 0, {0}};
+    pthread_t client;
+    CHECK(pthread_create(&client, NULL, continue_client, &cc) == 0);
+
+    struct http_request req;
+    CHECK(http_read_request(fds[0], 2000, &req) == 0);
+    close(fds[0]);
+    pthread_join(client, NULL);
+
+    CHECK(cc.continue_len == 25 && memcmp(cc.continue_buf, "HTTP/1.1 100 Continue\r\n\r\n", 25) == 0);
+    CHECK(req.body_len == 5 && memcmp(req.body, "hello", 5) == 0);
+    http_request_free(&req);
+}
+
 int main(void) {
     struct http_request req;
 
@@ -209,6 +318,13 @@ int main(void) {
     test_head_at_limit_one_burst();
     test_head_over_limit_one_burst();
     test_head_at_limit_split_delivery();
+
+    test_duplicate_content_length();
+    test_empty_content_length();
+    test_non_digit_content_length();
+    test_content_length_too_large();
+    test_transfer_encoding_rejected();
+    test_expect_continue_then_body();
 
     CHECK_EXIT();
 }
