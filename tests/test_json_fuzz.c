@@ -34,10 +34,10 @@ static const char *seeds[] = {
     "{\"a\":[1,2,{\"b\":true}],\"c\":null}",
 };
 
-#define NUM_ITERS 20000
+#define NUM_ITERS 100000
 #define MAX_LEN 512
 
-/* Feeds the parser ~20k byte-level mutations of a handful of valid JSON
+/* Feeds the parser ~100k byte-level mutations of a handful of valid JSON
  * seeds. Most of the point is "didn't crash, hang or leak" -- that backs
  * the claim that json_parse handles any input, not just the inputs the
  * other tests thought to try, and is checked under AddressSanitizer too.
