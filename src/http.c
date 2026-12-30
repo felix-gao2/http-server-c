@@ -313,7 +313,12 @@ int http_read_request(int fd, int timeout_ms, struct http_request *req) {
         if (head_end != (size_t)-1) {
             break;
         }
-        if (acc.len > HTTP_MAX_HEAD_SIZE) {
+        /* No terminator yet. Only give up once a legal-sized head (up to
+         * HTTP_MAX_HEAD_SIZE bytes, plus the 4-byte terminator) could no
+         * longer fit -- the terminator itself may still arrive split across
+         * recv calls, so acc.len alone can briefly exceed HTTP_MAX_HEAD_SIZE
+         * for a head that is actually within the limit. */
+        if (acc.len >= HTTP_MAX_HEAD_SIZE + 4) {
             buf_free(&acc);
             return 431;
         }
@@ -346,6 +351,10 @@ int http_read_request(int fd, int timeout_ms, struct http_request *req) {
         }
     }
 
+    if (head_end > HTTP_MAX_HEAD_SIZE) {
+        buf_free(&acc);
+        return 431;
+    }
     size_t head_len = head_end;
 
     /* Peek at Content-Length / Transfer-Encoding / Expect. This parse's
