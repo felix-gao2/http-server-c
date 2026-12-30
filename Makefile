@@ -1,0 +1,42 @@
+CC      = gcc
+CFLAGS  = -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O2 -g -Isrc
+LDFLAGS = -lsqlite3 -pthread
+
+SRC_DIR   = src
+TEST_DIR  = tests
+BUILD_DIR = build
+
+SRCS     := $(wildcard $(SRC_DIR)/*.c)
+MAIN_SRC := $(SRC_DIR)/main.c
+LIB_SRCS := $(filter-out $(MAIN_SRC),$(SRCS))
+LIB_OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(LIB_SRCS))
+MAIN_OBJ := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(MAIN_SRC))
+
+TEST_SRCS := $(wildcard $(TEST_DIR)/test_*.c)
+TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BUILD_DIR)/tests/%,$(TEST_SRCS))
+
+BIN = $(BUILD_DIR)/http-server
+
+.PHONY: all test unit-test clean
+
+all: $(BIN)
+
+$(BIN): $(MAIN_OBJ) $(LIB_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD_DIR)/tests/%: $(TEST_DIR)/%.c $(LIB_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJS) $(LDFLAGS)
+
+unit-test: $(TEST_BINS)
+	@set -e; for t in $(TEST_BINS); do echo "== $$t =="; $$t; done
+
+test: unit-test
+	@if [ -f $(TEST_DIR)/integration.py ]; then python3 $(TEST_DIR)/integration.py; fi
+
+clean:
+	rm -rf $(BUILD_DIR)
