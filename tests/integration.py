@@ -219,6 +219,18 @@ class TestHealth(ServerCase):
         self.assertIn(b"HTTP/1.1 200", resp)
 
 
+class TestLimits(ServerCase):
+    def setUp(self):
+        self.start_server()
+
+    def test_oversized_head_is_431(self):
+        # One byte over the 8 KiB head cap (src/http.c, HTTP_MAX_HEAD_SIZE).
+        pad = b"a" * 8162
+        req = b"GET / HTTP/1.1\r\nHost: x\r\nX-Pad: " + pad + b"\r\n\r\n"
+        resp = self.raw_request(req)
+        self.assertIn(b"HTTP/1.1 431", resp)
+
+
 class TestShutdown(ServerCase):
     def test_sigint_stops_cleanly(self):
         self.start_server()
