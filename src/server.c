@@ -139,6 +139,26 @@ static void run_job(int fd, void *ctx_) {
     handle_connection(fd, ctx->router, ctx->store);
 }
 
+/* Sent from the main thread itself, never a worker -- the queue being
+ * full means every worker is busy, so this has to stay cheap enough to
+ * not stall the accept loop. */
+static void send_busy_response(int fd) {
+    struct http_response resp;
+    http_response_init(&resp);
+    resp.status = 503;
+    buf_append_str(&resp.body, "{\"error\":\"server busy\"}");
+
+    struct buf out;
+    buf_init(&out);
+    if (http_write_response(&resp, 1, &out) == 0) {
+        send_all(fd, out.data, out.len);
+    }
+    buf_free(&out);
+    http_response_free(&resp);
+
+    lingering_close(fd);
+}
+
 void server_run(int listen_fd, int stop_fd, const struct server_config *cfg,
                  struct notes_store *stores) {
     struct router r;
@@ -204,7 +224,7 @@ void server_run(int listen_fd, int stop_fd, const struct server_config *cfg,
                 break;
             }
             if (pool_try_submit(p, fd) != 0) {
-                close(fd); /* queue full; the 503 wiring lands in a later commit */
+                send_busy_response(fd);
             }
         }
     }
