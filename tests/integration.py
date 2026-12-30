@@ -316,6 +316,21 @@ class TestTimeouts(ServerCase):
         self.assertIn(b"HTTP/1.1 408", resp)
 
 
+class TestIdleConnection(ServerCase):
+    def setUp(self):
+        self.start_server(extra_args=["-t", "2", "-r", "3000"])
+
+    def test_idle_connection_does_not_block_others(self):
+        idle = socket.create_connection(("127.0.0.1", self.port), timeout=5.0)
+        try:
+            # idle holds one of the two workers, sending nothing. The
+            # other worker must still be free to answer right away.
+            resp = self.raw_request(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n", read_timeout=1.0)
+            self.assertIn(b"HTTP/1.1 200", resp)
+        finally:
+            idle.close()
+
+
 class TestConcurrency(ServerCase):
     def setUp(self):
         self.start_server(extra_args=["-t", "4"])
