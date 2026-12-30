@@ -45,11 +45,11 @@ class ServerCase(unittest.TestCase):
     def stop_server(self):
         if self.proc.poll() is None:
             self.proc.terminate()
-            try:
-                self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
+        try:
+            _, stderr = self.proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            _, stderr = self.proc.communicate()
         self.proc.stdout.close()
         self.proc.stderr.close()
         for suffix in ("", "-wal", "-shm"):
@@ -57,6 +57,11 @@ class ServerCase(unittest.TestCase):
                 os.remove(self.db_path + suffix)
             except FileNotFoundError:
                 pass
+        # Catches what a plain exit code wouldn't: an ASan/UBSan abort (1),
+        # a LeakSanitizer report (23) or a ThreadSanitizer race (66) during
+        # this test's own run, surfaced here instead of silently passing.
+        if self.proc.returncode != 0:
+            self.fail(f"server exited with {self.proc.returncode}: {stderr}")
 
     def _wait_until_ready(self, timeout=5.0):
         # A bare connect can succeed from the kernel's listen backlog before
