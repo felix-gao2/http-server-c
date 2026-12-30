@@ -252,6 +252,61 @@ int main(void) {
         http_response_free(&resp);
     }
 
+    /* a second connection holding the write lock makes writes answer 503,
+     * while reads (served from the WAL) are unaffected */
+    {
+        sqlite3 *locker;
+        CHECK(sqlite3_open(TEST_DB_PATH, &locker) == SQLITE_OK);
+        CHECK(sqlite3_exec(locker, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_busy_timeout(store.db, 0); /* fail immediately instead of waiting out 5s */
+
+        static const char *create3 = "{\"title\":\"locked\",\"body\":\"nope\"}";
+        CHECK(make_req("POST /api/notes HTTP/1.1\r\nHost: x\r\n\r\n", create3, strlen(create3), &req) == 0);
+        http_response_init(&resp);
+        notes_create(&req, NULL, &resp, &store);
+        CHECK(resp.status == 503);
+        http_response_free(&resp);
+
+        struct slice params[1] = {{"2", 1}};
+        static const char *update_body = "{\"title\":\"x\",\"body\":\"y\"}";
+        CHECK(make_req("PUT /api/notes/2 HTTP/1.1\r\nHost: x\r\n\r\n", update_body, strlen(update_body),
+                        &req) == 0);
+        http_response_init(&resp);
+        notes_update(&req, params, &resp, &store);
+        CHECK(resp.status == 503);
+        http_response_free(&resp);
+
+        CHECK(make_req("DELETE /api/notes/2 HTTP/1.1\r\nHost: x\r\n\r\n", NULL, 0, &req) == 0);
+        http_response_init(&resp);
+        notes_delete(&req, params, &resp, &store);
+        CHECK(resp.status == 503);
+        http_response_free(&resp);
+
+        /* reads aren't blocked by the writer under WAL */
+        CHECK(make_req("GET /api/notes/2 HTTP/1.1\r\nHost: x\r\n\r\n", NULL, 0, &req) == 0);
+        http_response_init(&resp);
+        notes_get(&req, params, &resp, &store);
+        CHECK(resp.status == 200);
+        check_note(&resp, 2, "second", "b2");
+        http_response_free(&resp);
+
+        CHECK(make_req("GET /api/notes HTTP/1.1\r\nHost: x\r\n\r\n", NULL, 0, &req) == 0);
+        http_response_init(&resp);
+        notes_list(&req, NULL, &resp, &store);
+        CHECK(resp.status == 200);
+        http_response_free(&resp);
+
+        CHECK(sqlite3_exec(locker, "ROLLBACK", NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(locker);
+
+        /* the lock is gone: a write succeeds again */
+        CHECK(make_req("POST /api/notes HTTP/1.1\r\nHost: x\r\n\r\n", create3, strlen(create3), &req) == 0);
+        http_response_init(&resp);
+        notes_create(&req, NULL, &resp, &store);
+        CHECK(resp.status == 201);
+        http_response_free(&resp);
+    }
+
     notes_store_close(&store);
 
     /* restart persistence: reopen the store, the surviving note is still there */
