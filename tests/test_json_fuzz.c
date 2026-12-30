@@ -38,11 +38,13 @@ static const char *seeds[] = {
 #define MAX_LEN 512
 
 /* Feeds the parser ~20k byte-level mutations of a handful of valid JSON
- * seeds. There's no assertion on the result beyond "didn't crash, hang or
- * leak" -- that's the point: this backs the claim that json_parse handles
- * any input, not just the inputs the other tests thought to try. A
- * stronger version of the same claim is checked under AddressSanitizer in
- * milestone 7. */
+ * seeds. Most of the point is "didn't crash, hang or leak" -- that backs
+ * the claim that json_parse handles any input, not just the inputs the
+ * other tests thought to try, and is checked under AddressSanitizer too.
+ * For every mutation that does parse, it also checks that the writer's
+ * output parses again and re-serializes byte-identical -- the same check
+ * roundtrips() does in test_json.c, run here against inputs no one
+ * thought to write by hand. */
 int main(void) {
     char buf[MAX_LEN];
 
@@ -72,10 +74,33 @@ int main(void) {
 
         struct json_value *v;
         if (json_parse(buf, len, &v) == 0) {
+            struct buf out;
+            buf_init(&out);
+            int ok = json_write(v, &out) == 0;
+            CHECK(ok);
             json_free(v);
+
+            if (ok) {
+                struct json_value *v2;
+                ok = json_parse(out.data, out.len, &v2) == 0;
+                CHECK(ok);
+
+                if (ok) {
+                    struct buf out2;
+                    buf_init(&out2);
+                    ok = json_write(v2, &out2) == 0;
+                    CHECK(ok);
+                    json_free(v2);
+
+                    if (ok) {
+                        CHECK(out.len == out2.len && memcmp(out.data, out2.data, out.len) == 0);
+                    }
+                    buf_free(&out2);
+                }
+            }
+            buf_free(&out);
         }
     }
 
-    CHECK(1);
     CHECK_EXIT();
 }
