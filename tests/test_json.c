@@ -235,5 +235,43 @@ int main(void) {
     CHECK(roundtrips("[1,[2,[3,[4,5]]],{\"a\":true,\"b\":[null,false]}]"));
     CHECK(roundtrips("{\"title\":\"buy milk\",\"body\":\"2%\",\"id\":3}"));
 
+    /* builders: construct a tree by hand and check it serializes right */
+    {
+        struct json_value *obj = json_new_object();
+        CHECK(obj != NULL);
+        CHECK(json_object_set(obj, "title", json_new_string("buy milk", 8)) == 0);
+        CHECK(json_object_set(obj, "id", json_new_number(3)) == 0);
+        CHECK(json_object_set(obj, "done", json_new_bool(0)) == 0);
+        CHECK(json_object_set(obj, "tags", json_new_array()) == 0);
+        struct json_value *tags = json_object_get(obj, "tags");
+        CHECK(tags != NULL);
+        CHECK(json_array_append(tags, json_new_string("a", 1)) == 0);
+        CHECK(json_array_append(tags, json_new_null()) == 0);
+
+        struct buf out;
+        buf_init(&out);
+        CHECK(json_write(obj, &out) == 0);
+        static const char *expected =
+            "{\"title\":\"buy milk\",\"id\":3,\"done\":false,\"tags\":[\"a\",null]}";
+        CHECK(out.len == strlen(expected) && memcmp(out.data, expected, out.len) == 0);
+        buf_free(&out);
+        json_free(obj);
+    }
+
+    /* json_new_string copies its input -- the source can change afterward */
+    {
+        char tmp[6];
+        memcpy(tmp, "hello", 5);
+        struct json_value *v = json_new_string(tmp, 5);
+        memset(tmp, 'X', 5);
+
+        struct buf out;
+        buf_init(&out);
+        CHECK(json_write(v, &out) == 0);
+        CHECK(out.len == 7 && memcmp(out.data, "\"hello\"", 7) == 0);
+        buf_free(&out);
+        json_free(v);
+    }
+
     CHECK_EXIT();
 }

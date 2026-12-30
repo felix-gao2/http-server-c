@@ -59,4 +59,24 @@ int json_write(const struct json_value *v, struct buf *out);
  * JSON_OBJECT. */
 struct json_value *json_object_get(const struct json_value *v, const char *key);
 
+/* Builders for constructing a tree to hand to json_write, e.g. an API
+ * response. json_new_string copies data[0..len); the caller's bytes don't
+ * need to outlive the call. Each returns NULL on allocation failure. */
+struct json_value *json_new_null(void);
+struct json_value *json_new_bool(int b);
+struct json_value *json_new_number(double n);
+struct json_value *json_new_string(const char *data, size_t len);
+struct json_value *json_new_array(void);
+struct json_value *json_new_object(void);
+
+/* Appends item to an array made with json_new_array(); item is now owned
+ * by arr. Returns 0 on success, -1 on allocation failure, in which case
+ * item is still the caller's to free. */
+int json_array_append(struct json_value *arr, struct json_value *item);
+
+/* Sets key on an object made with json_new_object(), copying key; item is
+ * now owned by obj. Returns 0 on success, -1 on allocation failure, in
+ * which case item is still the caller's to free. */
+int json_object_set(struct json_value *obj, const char *key, struct json_value *item);
+
 #endif

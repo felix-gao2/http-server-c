@@ -669,8 +669,6 @@ int json_parse(const char *data, size_t len, struct json_value **out) {
     return 0;
 }
 
-/* --- writer --- */
-
 static int write_string_escaped(const char *s, size_t len, struct buf *out) {
     if (buf_append_byte(out, '"') != 0) {
         return -1;
@@ -714,6 +712,76 @@ static int write_number(double v, struct buf *out) {
     }
     return buf_append_str(out, tmp);
 }
+
+/* --- builders --- */
+
+struct json_value *json_new_null(void) {
+    return alloc_value(JSON_NULL);
+}
+
+struct json_value *json_new_bool(int b) {
+    struct json_value *v = alloc_value(JSON_BOOL);
+    if (v) {
+        v->u.boolean = b ? 1 : 0;
+    }
+    return v;
+}
+
+struct json_value *json_new_number(double n) {
+    struct json_value *v = alloc_value(JSON_NUMBER);
+    if (v) {
+        v->u.number = n;
+    }
+    return v;
+}
+
+struct json_value *json_new_string(const char *data, size_t len) {
+    struct json_value *v = alloc_value(JSON_STRING);
+    if (!v) {
+        return NULL;
+    }
+    char *copy = malloc(len ? len : 1);
+    if (!copy) {
+        free(v);
+        return NULL;
+    }
+    if (len) {
+        memcpy(copy, data, len);
+    }
+    v->u.string.data = copy;
+    v->u.string.len = len;
+    return v;
+}
+
+struct json_value *json_new_array(void) {
+    return alloc_value(JSON_ARRAY);
+}
+
+struct json_value *json_new_object(void) {
+    return alloc_value(JSON_OBJECT);
+}
+
+int json_array_append(struct json_value *arr, struct json_value *item) {
+    return array_push(arr, item);
+}
+
+int json_object_set(struct json_value *obj, const char *key, struct json_value *item) {
+    size_t key_len = strlen(key);
+    char *copy = malloc(key_len ? key_len : 1);
+    if (!copy) {
+        return -1;
+    }
+    if (key_len) {
+        memcpy(copy, key, key_len);
+    }
+    if (object_push(obj, copy, key_len, item) != 0) {
+        free(copy);
+        return -1;
+    }
+    return 0;
+}
+
+/* --- writer --- */
 
 int json_write(const struct json_value *v, struct buf *out) {
     switch (v->type) {
