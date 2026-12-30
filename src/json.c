@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -666,4 +667,97 @@ int json_parse(const char *data, size_t len, struct json_value **out) {
     }
     *out = v;
     return 0;
+}
+
+/* --- writer --- */
+
+static int write_string_escaped(const char *s, size_t len, struct buf *out) {
+    if (buf_append_byte(out, '"') != 0) {
+        return -1;
+    }
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\') {
+            char esc[2] = {'\\', (char)c};
+            if (buf_append(out, esc, 2) != 0) {
+                return -1;
+            }
+        } else if (c < 0x20) {
+            char esc[7];
+            snprintf(esc, sizeof(esc), "\\u%04x", c);
+            if (buf_append_str(out, esc) != 0) {
+                return -1;
+            }
+        } else {
+            if (buf_append_byte(out, (char)c) != 0) {
+                return -1;
+            }
+        }
+    }
+    return buf_append_byte(out, '"');
+}
+
+/* Prints the shortest decimal that reads back to exactly `v`, falling back
+ * to 17 significant digits (always enough to round-trip a double) if
+ * nothing shorter does. Integral values print without a trailing ".0". */
+static int write_number(double v, struct buf *out) {
+    char tmp[64];
+    if (v == (double)(long long)v && fabs(v) < 1e15) {
+        snprintf(tmp, sizeof(tmp), "%lld", (long long)v);
+    } else {
+        for (int prec = 1; prec <= 17; prec++) {
+            snprintf(tmp, sizeof(tmp), "%.*g", prec, v);
+            if (strtod(tmp, NULL) == v) {
+                break;
+            }
+        }
+    }
+    return buf_append_str(out, tmp);
+}
+
+int json_write(const struct json_value *v, struct buf *out) {
+    switch (v->type) {
+        case JSON_NULL:
+            return buf_append_str(out, "null");
+        case JSON_BOOL:
+            return buf_append_str(out, v->u.boolean ? "true" : "false");
+        case JSON_NUMBER:
+            return write_number(v->u.number, out);
+        case JSON_STRING:
+            return write_string_escaped(v->u.string.data, v->u.string.len, out);
+        case JSON_ARRAY:
+            if (buf_append_byte(out, '[') != 0) {
+                return -1;
+            }
+            for (size_t i = 0; i < v->u.array.n; i++) {
+                if (i > 0 && buf_append_byte(out, ',') != 0) {
+                    return -1;
+                }
+                if (json_write(v->u.array.items[i], out) != 0) {
+                    return -1;
+                }
+            }
+            return buf_append_byte(out, ']');
+        case JSON_OBJECT:
+            if (buf_append_byte(out, '{') != 0) {
+                return -1;
+            }
+            for (size_t i = 0; i < v->u.object.n; i++) {
+                if (i > 0 && buf_append_byte(out, ',') != 0) {
+                    return -1;
+                }
+                const struct json_member *m = &v->u.object.members[i];
+                if (write_string_escaped(m->key, m->key_len, out) != 0) {
+                    return -1;
+                }
+                if (buf_append_byte(out, ':') != 0) {
+                    return -1;
+                }
+                if (json_write(m->value, out) != 0) {
+                    return -1;
+                }
+            }
+            return buf_append_byte(out, '}');
+    }
+    return -1;
 }

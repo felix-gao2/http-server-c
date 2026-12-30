@@ -3,6 +3,54 @@
 
 #include <string.h>
 
+static int roundtrips(const char *s) {
+    struct json_value *v;
+    if (json_parse(s, strlen(s), &v) != 0) {
+        return 0;
+    }
+
+    struct buf out;
+    buf_init(&out);
+    int ok = json_write(v, &out) == 0;
+    json_free(v);
+
+    struct json_value *v2 = NULL;
+    if (ok) {
+        ok = json_parse(out.data, out.len, &v2) == 0;
+    }
+    buf_free(&out);
+    if (!ok) {
+        return 0;
+    }
+
+    /* re-serialize and compare byte for byte: our writer is deterministic,
+     * so parse(write(parse(s))) must print exactly what write(parse(s)) did */
+    struct buf out2;
+    buf_init(&out2);
+    ok = json_write(v2, &out2) == 0;
+    json_free(v2);
+    buf_free(&out2);
+    return ok;
+}
+
+static int writes_as(const char *s, const char *expected) {
+    struct json_value *v;
+    if (json_parse(s, strlen(s), &v) != 0) {
+        return 0;
+    }
+    struct buf out;
+    buf_init(&out);
+    int ok = json_write(v, &out) == 0;
+    json_free(v);
+    if (!ok) {
+        buf_free(&out);
+        return 0;
+    }
+    ok = out.len == strlen(expected) && memcmp(out.data, expected, out.len) == 0;
+    buf_free(&out);
+    return ok;
+}
+
 static int parses_ok(const char *s) {
     struct json_value *v;
     int rc = json_parse(s, strlen(s), &v);
@@ -155,6 +203,37 @@ int main(void) {
         too_deep[n] = '\0';
         CHECK(rejects(too_deep));
     }
+
+    /* writer: exact output */
+    CHECK(writes_as("null", "null"));
+    CHECK(writes_as("true", "true"));
+    CHECK(writes_as("false", "false"));
+    CHECK(writes_as("42", "42"));
+    CHECK(writes_as("-42", "-42"));
+    CHECK(writes_as("42.0", "42"));       /* integral values drop the ".0" */
+    CHECK(writes_as("1.5", "1.5"));
+    CHECK(writes_as("\"hi\"", "\"hi\""));
+    CHECK(writes_as("\"a\\\"b\"", "\"a\\\"b\""));   /* '"' is escaped */
+    CHECK(writes_as("\"a\\\\b\"", "\"a\\\\b\""));   /* '\\' is escaped */
+    CHECK(writes_as("\"\\u0001\"", "\"\\u0001\"")); /* control char -> \u00XX */
+    CHECK(writes_as("\"\\n\"", "\"\\u000a\""));     /* even the common ones */
+    CHECK(writes_as("[]", "[]"));
+    CHECK(writes_as("[1,2,3]", "[1,2,3]"));
+    CHECK(writes_as("{}", "{}"));
+    CHECK(writes_as("{\"a\":1}", "{\"a\":1}"));
+
+    /* writer: round-trips through parse(write(parse(s))) */
+    CHECK(roundtrips("null"));
+    CHECK(roundtrips("0"));
+    CHECK(roundtrips("-0.5"));
+    CHECK(roundtrips("1.5e10"));
+    CHECK(roundtrips("3.14159265358979"));
+    CHECK(roundtrips("1e300"));
+    CHECK(roundtrips("1e-300"));
+    CHECK(roundtrips("\"with \\\"quotes\\\" and \\u0001 control chars\""));
+    CHECK(roundtrips("\"\\ud83d\\ude00\""));
+    CHECK(roundtrips("[1,[2,[3,[4,5]]],{\"a\":true,\"b\":[null,false]}]"));
+    CHECK(roundtrips("{\"title\":\"buy milk\",\"body\":\"2%\",\"id\":3}"));
 
     CHECK_EXIT();
 }

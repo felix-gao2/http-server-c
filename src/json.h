@@ -3,6 +3,8 @@
 
 #include <stddef.h>
 
+#include "buf.h"
+
 #define JSON_MAX_DEPTH 64
 
 enum json_type { JSON_NULL, JSON_BOOL, JSON_NUMBER, JSON_STRING, JSON_ARRAY, JSON_OBJECT };
@@ -47,6 +49,11 @@ struct json_value {
 int json_parse(const char *data, size_t len, struct json_value **out);
 
 void json_free(struct json_value *v);
+
+/* Serializes v into out, escaping '"', '\\' and control characters as
+ * \u00XX and printing integral numbers without a trailing ".0". Returns 0
+ * on success, -1 on allocation failure. */
+int json_write(const struct json_value *v, struct buf *out);
 
 /* Returns the first member of object v named key, or NULL. v must be
  * JSON_OBJECT. */
