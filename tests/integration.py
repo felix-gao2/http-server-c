@@ -260,6 +260,20 @@ class TestLimits(ServerCase):
             resp = self._read_all(s)
         self.assertIn(b"HTTP/1.1 201", resp)
 
+    def test_413_survives_client_still_sending_body(self):
+        # The server must send its 413 and only then close -- not lose it
+        # to a RST because the client was still uploading past the cap.
+        body = b"x" * 2_000_000
+        req = (
+            b"POST /api/notes HTTP/1.1\r\nHost: x\r\n"
+            b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n"
+        )
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5.0) as s:
+            s.sendall(req)
+            s.sendall(body)
+            resp = self._read_all(s)
+        self.assertIn(b"HTTP/1.1 413", resp)
+
 
 class TestShutdown(ServerCase):
     def test_sigint_stops_cleanly(self):
