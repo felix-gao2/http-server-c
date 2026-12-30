@@ -60,7 +60,7 @@ static void dispatch(const struct http_request *req, struct http_response *resp)
     if (req->path.len == 7 && memcmp(req->path.p, "/health", 7) == 0) {
         if (req->method.len != 3 || memcmp(req->method.p, "GET", 3) != 0) {
             resp->status = 405;
-            resp->allow = "GET";
+            snprintf(resp->allow, sizeof(resp->allow), "GET");
             buf_append_str(&resp->body, "{\"error\":\"method not allowed\"}");
             return;
         }

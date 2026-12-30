@@ -200,7 +200,7 @@ void http_response_init(struct http_response *resp) {
     resp->status = 200;
     resp->reason = NULL;
     resp->location[0] = '\0';
-    resp->allow = NULL;
+    resp->allow[0] = '\0';
     buf_init(&resp->body);
 }
 
@@ -226,7 +226,7 @@ int http_write_response(const struct http_response *resp, int minor, struct buf 
             return -1;
         }
     }
-    if (resp->allow != NULL) {
+    if (resp->allow[0] != '\0') {
         if (buf_append_str(out, "Allow: ") != 0 || buf_append_str(out, resp->allow) != 0 ||
             buf_append_str(out, "\r\n") != 0) {
             return -1;

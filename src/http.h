@@ -41,7 +41,7 @@ struct http_response {
     int status;
     const char *reason;  /* NULL picks the standard reason phrase for status */
     char location[128];  /* empty string means no Location header */
-    const char *allow;   /* NULL means no Allow header */
+    char allow[64];      /* empty string means no Allow header, e.g. "GET, POST" */
     struct buf body;      /* response body bytes; caller owns and must free */
 };
 
