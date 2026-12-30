@@ -300,6 +300,22 @@ class TestNotesRestartPersistence(ServerCase):
         self.assertEqual(json.loads(self.body_of(resp2))["title"], "durable")
 
 
+class TestTimeouts(ServerCase):
+    def setUp(self):
+        self.start_server(extra_args=["-r", "500"])
+
+    def test_silent_client_gets_408(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=2.0) as s:
+            resp = self._read_all(s)
+        self.assertIn(b"HTTP/1.1 408", resp)
+
+    def test_half_sent_head_gets_408(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=2.0) as s:
+            s.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n")  # no blank line: stalls here
+            resp = self._read_all(s)
+        self.assertIn(b"HTTP/1.1 408", resp)
+
+
 class TestConcurrency(ServerCase):
     def setUp(self):
         self.start_server(extra_args=["-t", "4"])
