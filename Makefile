@@ -1,6 +1,6 @@
 CC      = gcc
 CFLAGS  = -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O2 -g -Isrc
-LDFLAGS = -lsqlite3 -pthread
+LDFLAGS = -lsqlite3 -pthread -lm
 
 SRC_DIR   = src
 TEST_DIR  = tests
