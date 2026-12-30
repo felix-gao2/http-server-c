@@ -1,6 +1,7 @@
 #include "pool.h"
 
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -91,16 +92,26 @@ struct pool *pool_create(size_t nthreads, size_t queue_cap, pool_job_fn fn,
         return NULL;
     }
 
+    /* Block every signal for the duration of spawning, so the workers
+     * inherit a fully-blocked mask and only the calling thread ever sees
+     * one land. */
+    sigset_t full_mask, old_mask;
+    sigfillset(&full_mask);
+    pthread_sigmask(SIG_SETMASK, &full_mask, &old_mask);
+
     for (size_t i = 0; i < nthreads; i++) {
         p->args[i].p = p;
         p->args[i].index = i;
         if (pthread_create(&p->threads[i], NULL, worker_main, &p->args[i]) != 0) {
             fprintf(stderr, "pool_create: pthread_create failed at worker %zu\n", i);
+            pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
             pool_shutdown(p); /* joins the i workers already started, then frees */
             return NULL;
         }
         p->nstarted++;
     }
+
+    pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
     return p;
 }
 
