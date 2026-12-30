@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "buf.h"
@@ -77,12 +78,44 @@ static void build_router(struct router *r) {
     router_add(r, "DELETE", "/api/notes/{id}", notes_delete);
 }
 
+#define LINGER_DRAIN_MS 1000
+
 /* Closes without letting an early response (e.g. a 413 sent before the
- * client finishes uploading) race a TCP RST: stop reading is implicit in
- * closing, but shutting the write side down and draining first gives the
- * client's outstanding bytes somewhere to land instead of resetting the
- * connection. Best-effort and bounded, not a full read-to-EOF. */
+ * client finishes uploading) race a TCP RST: shutting the write side down
+ * and draining the client's remaining input first gives those bytes
+ * somewhere to land instead of resetting the connection. Blocks for up to
+ * LINGER_DRAIN_MS, so it's only safe off the accept loop -- a worker
+ * thread can afford to wait, the accept loop must never block. */
 static void lingering_close(int fd) {
+    shutdown(fd, SHUT_WR);
+
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    char discard[4096];
+    for (;;) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsed_ms = (now.tv_sec - start.tv_sec) * 1000
+                         + (now.tv_nsec - start.tv_nsec) / 1000000;
+        long remaining_ms = LINGER_DRAIN_MS - elapsed_ms;
+        if (remaining_ms <= 0) {
+            break;
+        }
+        struct pollfd pfd = {.fd = fd, .events = POLLIN};
+        if (poll(&pfd, 1, (int)remaining_ms) <= 0) {
+            break; /* timeout or error */
+        }
+        ssize_t r = recv(fd, discard, sizeof(discard), 0);
+        if (r <= 0) {
+            break; /* EOF or error */
+        }
+    }
+    close(fd);
+}
+
+/* Non-blocking variant for the accept loop itself (send_busy_response),
+ * which must never stall waiting on a client. Best-effort and bounded. */
+static void lingering_close_nonblocking(int fd) {
     shutdown(fd, SHUT_WR);
     char discard[256];
     for (int i = 0; i < 4; i++) {
@@ -157,7 +190,7 @@ static void send_busy_response(int fd) {
     buf_free(&out);
     http_response_free(&resp);
 
-    lingering_close(fd);
+    lingering_close_nonblocking(fd);
 }
 
 void server_run(int listen_fd, int stop_fd, const struct server_config *cfg,
