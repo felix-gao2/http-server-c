@@ -1,0 +1,140 @@
+#include "server.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "buf.h"
+#include "http.h"
+
+#define LISTEN_BACKLOG 128
+
+int server_listen(const struct server_config *cfg) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        perror("socket");
+        return -1;
+    }
+
+    int one = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) != 0) {
+        perror("setsockopt(SO_REUSEADDR)");
+        close(fd);
+        return -1;
+    }
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)cfg->port);
+    if (inet_pton(AF_INET, cfg->bind_addr, &addr.sin_addr) != 1) {
+        fprintf(stderr, "bad bind address '%s'\n", cfg->bind_addr);
+        close(fd);
+        return -1;
+    }
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        perror("bind");
+        close(fd);
+        return -1;
+    }
+
+    if (listen(fd, LISTEN_BACKLOG) != 0) {
+        perror("listen");
+        close(fd);
+        return -1;
+    }
+
+    return fd;
+}
+
+/* Handles /health directly. The router, with real pattern matching and
+ * 404/405 for arbitrary routes, arrives in milestone 3; for now this is
+ * the server's only endpoint. */
+static void dispatch(const struct http_request *req, struct http_response *resp) {
+    if (req->path.len == 7 && memcmp(req->path.p, "/health", 7) == 0) {
+        if (req->method.len != 3 || memcmp(req->method.p, "GET", 3) != 0) {
+            resp->status = 405;
+            resp->allow = "GET";
+            buf_append_str(&resp->body, "{\"error\":\"method not allowed\"}");
+            return;
+        }
+        resp->status = 200;
+        buf_append_str(&resp->body, "{\"status\":\"ok\"}");
+        return;
+    }
+
+    resp->status = 404;
+    buf_append_str(&resp->body, "{\"error\":\"not found\"}");
+}
+
+/* Closes without letting an early response (e.g. a 413 sent before the
+ * client finishes uploading) race a TCP RST: stop reading is implicit in
+ * closing, but shutting the write side down and draining first gives the
+ * client's outstanding bytes somewhere to land instead of resetting the
+ * connection. Best-effort and bounded, not a full read-to-EOF. */
+static void lingering_close(int fd) {
+    shutdown(fd, SHUT_WR);
+    char discard[256];
+    for (int i = 0; i < 4; i++) {
+        ssize_t r = recv(fd, discard, sizeof(discard), MSG_DONTWAIT);
+        if (r <= 0) {
+            break;
+        }
+    }
+    close(fd);
+}
+
+static void handle_connection(int fd) {
+    struct http_request req;
+    int status = http_read_request(fd, &req);
+
+    if (status == -1) {
+        close(fd); /* the client is gone; there's no one to send to */
+        return;
+    }
+
+    struct http_response resp;
+    http_response_init(&resp);
+    int minor = 1;
+
+    if (status != 0) {
+        resp.status = status;
+        buf_append_str(&resp.body, "{\"error\":\"bad request\"}");
+    } else {
+        minor = req.minor;
+        dispatch(&req, &resp);
+        http_request_free(&req);
+    }
+
+    struct buf out;
+    buf_init(&out);
+    if (http_write_response(&resp, minor, &out) == 0) {
+        send_all(fd, out.data, out.len);
+    }
+    buf_free(&out);
+    http_response_free(&resp);
+
+    lingering_close(fd);
+}
+
+void server_run(int listen_fd, volatile sig_atomic_t *stop) {
+    while (!*stop) {
+        struct sockaddr_in peer;
+        socklen_t peer_len = sizeof(peer);
+        int fd = accept(listen_fd, (struct sockaddr *)&peer, &peer_len);
+        if (fd < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            perror("accept");
+            continue;
+        }
+        handle_connection(fd);
+    }
+}

@@ -1,8 +1,18 @@
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#include "server.h"
+
+static volatile sig_atomic_t g_stop = 0;
+
+static void on_stop_signal(int signum) {
+    (void)signum;
+    g_stop = 1;
+}
 
 struct config {
     char bind_addr[64];
@@ -99,8 +109,28 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    printf("http-server-c: bind=%s port=%d db=%s threads=%d queue=%d\n",
+    /* No SA_RESTART: accept() must return EINTR on Ctrl+C so the accept
+     * loop notices g_stop instead of blocking forever. */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_stop_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN); /* a client that resets the connection must not kill us */
+
+    struct server_config scfg = {.bind_addr = cfg.bind_addr, .port = cfg.port};
+    int listen_fd = server_listen(&scfg);
+    if (listen_fd < 0) {
+        return 1;
+    }
+
+    printf("http-server-c: listening on %s:%d (db=%s; threads=%d, queue=%d arrive in milestone 6)\n",
            cfg.bind_addr, cfg.port, cfg.db_path, cfg.threads, cfg.queue_cap);
-    printf("not yet listening -- the accept loop lands in milestone 2\n");
+
+    server_run(listen_fd, &g_stop);
+
+    close(listen_fd);
+    printf("http-server-c: stopped\n");
     return 0;
 }
