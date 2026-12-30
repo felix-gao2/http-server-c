@@ -10,6 +10,7 @@ import os
 import signal
 import socket
 import subprocess
+import threading
 import time
 import unittest
 
@@ -297,6 +298,36 @@ class TestNotesRestartPersistence(ServerCase):
         resp2 = self.request("GET", "/api/notes/1")
         self.assertEqual(self.status_of(resp2), 200)
         self.assertEqual(json.loads(self.body_of(resp2))["title"], "durable")
+
+
+class TestConcurrency(ServerCase):
+    def setUp(self):
+        self.start_server(extra_args=["-t", "4"])
+
+    def test_50_parallel_creates_all_succeed(self):
+        n = 50
+        results = [None] * n
+
+        def create(i):
+            results[i] = self.request(
+                "POST", "/api/notes", json.dumps({"title": f"note{i}", "body": "x"})
+            )
+
+        threads = [threading.Thread(target=create, args=(i,)) for i in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        ids = []
+        for resp in results:
+            self.assertEqual(self.status_of(resp), 201)
+            ids.append(json.loads(self.body_of(resp))["id"])
+        self.assertEqual(len(set(ids)), n)  # every worker's connection assigned a distinct id
+
+        listed = self.request("GET", "/api/notes")
+        self.assertEqual(self.status_of(listed), 200)
+        self.assertEqual(len(json.loads(self.body_of(listed))["notes"]), n)
 
 
 if __name__ == "__main__":
