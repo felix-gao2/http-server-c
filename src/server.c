@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -17,7 +18,7 @@
 #define LISTEN_BACKLOG 128
 
 int server_listen(const struct server_config *cfg) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if (fd < 0) {
         perror("socket");
         return -1;
@@ -124,21 +125,49 @@ static void handle_connection(int fd, const struct router *r, void *ctx) {
     lingering_close(fd);
 }
 
-void server_run(int listen_fd, volatile sig_atomic_t *stop, void *ctx) {
+void server_run(int listen_fd, int stop_fd, void *ctx) {
     struct router r;
     build_router(&r);
 
-    while (!*stop) {
-        struct sockaddr_in peer;
-        socklen_t peer_len = sizeof(peer);
-        int fd = accept(listen_fd, (struct sockaddr *)&peer, &peer_len);
-        if (fd < 0) {
+    struct pollfd pfds[2] = {
+        {.fd = listen_fd, .events = POLLIN, .revents = 0},
+        {.fd = stop_fd, .events = POLLIN, .revents = 0},
+    };
+
+    for (;;) {
+        int pr = poll(pfds, 2, -1);
+        if (pr < 0) {
             if (errno == EINTR) {
                 continue;
             }
-            perror("accept");
+            perror("poll");
             continue;
         }
-        handle_connection(fd, &r, ctx);
+        if (pfds[1].revents & POLLIN) {
+            return; /* the stop pipe has a byte: shutting down */
+        }
+        if (!(pfds[0].revents & POLLIN)) {
+            continue;
+        }
+
+        /* listen_fd is non-blocking, so this drains every connection
+         * poll just told us about without risking a block on the next
+         * one that never arrives. */
+        for (;;) {
+            struct sockaddr_in peer;
+            socklen_t peer_len = sizeof(peer);
+            int fd = accept(listen_fd, (struct sockaddr *)&peer, &peer_len);
+            if (fd < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break;
+                }
+                if (errno == EINTR) {
+                    continue;
+                }
+                perror("accept");
+                break;
+            }
+            handle_connection(fd, &r, ctx);
+        }
     }
 }

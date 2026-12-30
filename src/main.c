@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,11 +10,16 @@
 #include "notes.h"
 #include "server.h"
 
-static volatile sig_atomic_t g_stop = 0;
+/* The write end of the self-pipe server_run polls alongside the listen
+ * socket. A signal handler can't safely touch anything but a global, so
+ * this is set once before the handler is installed and never again. */
+static int g_stop_write_fd = -1;
 
 static void on_stop_signal(int signum) {
     (void)signum;
-    g_stop = 1;
+    char byte = 0;
+    ssize_t written = write(g_stop_write_fd, &byte, 1);
+    (void)written; /* best effort; a second signal finding the pipe full still wakes the poll */
 }
 
 struct config {
@@ -111,8 +117,20 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* No SA_RESTART: accept() must return EINTR on Ctrl+C so the accept
-     * loop notices g_stop instead of blocking forever. */
+    int stop_pipe[2];
+    if (pipe(stop_pipe) != 0) {
+        perror("pipe");
+        return 1;
+    }
+    if (fcntl(stop_pipe[0], F_SETFL, O_NONBLOCK) != 0 ||
+        fcntl(stop_pipe[1], F_SETFL, O_NONBLOCK) != 0) {
+        perror("fcntl");
+        close(stop_pipe[0]);
+        close(stop_pipe[1]);
+        return 1;
+    }
+    g_stop_write_fd = stop_pipe[1];
+
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_stop_signal;
@@ -124,6 +142,8 @@ int main(int argc, char **argv) {
     struct server_config scfg = {.bind_addr = cfg.bind_addr, .port = cfg.port};
     int listen_fd = server_listen(&scfg);
     if (listen_fd < 0) {
+        close(stop_pipe[0]);
+        close(stop_pipe[1]);
         return 1;
     }
 
@@ -145,9 +165,11 @@ int main(int argc, char **argv) {
     printf("http-server-c: listening on %s:%d (db=%s; threads=%d, queue=%d arrive in milestone 6)\n",
            cfg.bind_addr, cfg.port, cfg.db_path, cfg.threads, cfg.queue_cap);
 
-    server_run(listen_fd, &g_stop, &store);
+    server_run(listen_fd, stop_pipe[0], &store);
 
     notes_store_close(&store);
+    close(stop_pipe[0]);
+    close(stop_pipe[1]);
     close(listen_fd);
     printf("http-server-c: stopped\n");
     return 0;
